@@ -65,6 +65,26 @@
   .row .track { display: flex; gap: 2px; height: 12px; }
   .row .track span { width: 0; border-radius: 4px; transition: width .8s var(--ease); }
   .row .num { color: var(--ink2); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px;
+    margin-bottom: 12px; opacity: 0; transform: translateY(10px); animation: rise .55s var(--ease) forwards; }
+  .status { display: flex; align-items: center; gap: 12px; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--hint); flex: none; position: relative; }
+  .dot.run { background: #22c55e; } .dot.pause { background: #f59e0b; } .dot.error { background: #ef4444; }
+  .dot.run::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 2px solid #22c55e;
+    animation: pulse 1.6s ease-out infinite; }
+  @keyframes pulse { from { transform: scale(.6); opacity: .9; } to { transform: scale(1.6); opacity: 0; } }
+  .st { font-size: 18px; font-weight: 800; }
+  .ctl { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 14px; }
+  .ctl button { appearance: none; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+    border-radius: 14px; padding: 12px 10px; font: inherit; font-weight: 700; display: flex; align-items: center;
+    gap: 8px; cursor: pointer; transition: transform .12s var(--ease), background .2s, border-color .2s; }
+  .ctl button:active, .ctl button.sent { transform: scale(.96); }
+  .ctl button .i { font-size: 18px; }
+  .ctl button.go { border-color: rgba(34,197,94,.45); background: rgba(34,197,94,.12); }
+  .ctl button.stop { border-color: rgba(239,68,68,.5); background: rgba(239,68,68,.14); }
+  .ctl button:disabled { opacity: .45; cursor: default; }
+  .note { color: var(--hint); font-size: 12px; margin-top: 10px; }
+  @media (min-width: 520px) { .ctl { grid-template-columns: repeat(4, 1fr); } }
   .empty, .error { color: var(--hint); text-align: center; padding: 30px 10px; }
   .foot { color: var(--hint); font-size: 12px; text-align: center; margin-top: 16px; }
   @media (max-width: 380px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
@@ -80,6 +100,12 @@
     <div class="logo" aria-hidden="true">🎣</div>
     <div><h1>Balık İstatistikleri</h1><div class="sub" id="sub"></div></div>
   </header>
+  <section class="panel" id="panel" hidden aria-label="Kontrol paneli">
+    <div class="status"><span class="dot" id="dot"></span>
+      <div><div class="st" id="st"></div><div class="sub" id="stSub"></div></div></div>
+    <div class="ctl" id="ctl"></div>
+    <div class="note" id="ctlNote"></div>
+  </section>
   <div class="seg" id="seg" role="group" aria-label="Dönem"><div class="pill" id="pill"></div></div>
   <div class="tiles" id="tiles"></div>
   <section class="card" style="animation-delay:.18s">
@@ -145,6 +171,10 @@ function readData() {
     v: (Array.isArray(p.v) ? p.v : []).slice(0, 31).map((v) => num(v) ?? 0),
     f: (Array.isArray(p.f) ? p.f : []).slice(0, 12).map((r) => [String(r[0]).slice(0, 40), num(r[1]) ?? 0, num(r[2]) ?? 0]),
   }]);
+  if (data.s && typeof data.s === "object") {
+    data.s = { st: String(data.s.st || "").slice(0, 40), left: num(data.s.left), g: num(data.s.g) ?? 0,
+               at: String(data.s.at || "").slice(0, 5) };
+  } else data.s = null;
   return data;
 }
 
@@ -259,6 +289,49 @@ function fish(p) {
   });
 }
 
+// Kontrol paneli: Telegram yalnızca alttaki klavye düğmesiyle açılan sayfadan sendData kabul eder.
+// Komut bota gider, sayfa kapanır; Başlat/Devam botta yine onay ister.
+const ACTIONS = [["▶", "Başlat", "baslat", "go"], ["⏸", "Duraklat", "duraklat"], ["⏯", "Devam", "devam"],
+  ["🛑", "Acil durdur", "durdur", "stop"], ["📸", "Ekran resmi", "ekran"], ["🎬", "5 sn video", "video"],
+  ["📊", "Durum", "durum"], ["🔄", "Yenile", "panel"]];
+
+function hms(s) {
+  if (s === null) return "Sınırsız";
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(Math.floor(s / 3600))}:${p(Math.floor(s % 3600 / 60))}:${p(s % 60)}`;
+}
+
+function panel(s) {
+  if (!s) return;
+  $("panel").hidden = false;
+  const st = s.st || "Gözlem kapalı";
+  const tone = /hata/i.test(st) ? "error" : /duraklat/i.test(st) ? "pause" : /durdu|kapalı/i.test(st) ? "" : "run";
+  $("dot").className = "dot " + tone;
+  $("st").textContent = st;
+  $("stSub").textContent = `Kalan: ${hms(s.left)} · Mini oyun: ${s.g}` + (s.at ? ` · ${s.at} itibarıyla` : "");
+  const canSend = !!(tg && typeof tg.sendData === "function" && tg.platform && tg.platform !== "unknown"
+                     && !(tg.initDataUnsafe && tg.initDataUnsafe.query_id));
+  const box = $("ctl"); box.replaceChildren();
+  ACTIONS.forEach(([icon, label, action, kind]) => {
+    const b = el("button", { type: "button", class: kind || "" });
+    b.append(el("span", { class: "i", "aria-hidden": "true" }, icon), el("span", {}, label));
+    b.disabled = !canSend;
+    b.addEventListener("click", () => {
+      const go = () => {
+        b.classList.add("sent");
+        try { tg.HapticFeedback.impactOccurred(action === "durdur" ? "heavy" : "medium"); } catch (_) {}
+        setTimeout(() => tg.sendData(JSON.stringify({ a: action })), 120);
+      };
+      if (action === "durdur") tg.showConfirm("Bot acil durdurulsun mu?", (ok) => ok && go());
+      else go();
+    });
+    box.append(b);
+  });
+  $("ctlNote").textContent = canSend
+    ? "Komut bota gönderilir ve panel kapanır; sonuç sohbete gelir. Başlat ve Devam sohbette onay ister."
+    : "Düğmeler yalnızca Telegram'da /panel yazınca alttaki 'Kontrol panelini aç' düğmesiyle açıldığında çalışır.";
+}
+
 let current = null;
 function select(data, index) {
   const [name, p] = data.p[index];
@@ -274,6 +347,7 @@ theme();
 try {
   const data = readData();
   $("sub").textContent = [data.dev, data.day].filter(Boolean).map(String).join(" · ");
+  panel(data.s);
   data.p.forEach(([name], i) => {
     const b = el("button", { type: "button", "aria-pressed": "false" }, name);
     b.addEventListener("click", () => select(data, i));
